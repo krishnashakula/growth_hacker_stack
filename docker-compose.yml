@@ -20,6 +20,7 @@ volumes:
   db_data:
   n8n_data:
   traefik_letsencrypt:
+  redis_data:
 
 services:
   # -------------------- Traefik --------------------
@@ -65,9 +66,9 @@ services:
     environment:
       POSTGRES_HOST: db
       POSTGRES_PORT: 5432
-      POSTGRES_DB: "${POSTGRES_DB:-n8n_db}"
-      POSTGRES_USER: "${POSTGRES_USER:-n8n_user}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-changeme_in_prod}"
+      POSTGRES_DB: "n8n_db"
+      POSTGRES_USER: "n8n_user"
+      POSTGRES_PASSWORD: "changeme_in_prod"
     volumes:
       - db_data:/var/lib/postgresql/data
     healthcheck:
@@ -132,6 +133,29 @@ services:
       options:
         max-size: 10m
         max-file: "3"
+  # -------------------- Redis --------------------
+  redis:
+    image: redis:latest
+    container_name: redis_cache
+    command: redis-server --maxmemory 2gb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
   # -------------- FastAPI Trending Service --------
   trending_service:
     build:
@@ -166,7 +190,6 @@ services:
     build:
       context: ./service/analytics_fetcher
       dockerfile: Dockerfile
-      target: production
     container_name: analytics_fetcher_service
     restart: unless-stopped
     environment:
@@ -196,6 +219,15 @@ services:
       ENABLE_HEALTH_SERVER: "${ENABLE_HEALTH_SERVER:-true}"
       HEALTH_PORT: "${HEALTH_PORT:-8000}"
       
+      # Redis Configuration
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ""
+      REDIS_DB: 0
+      REDIS_TTL: 3600
+      REDIS_MAX_MEMORY: "2gb"
+      REDIS_MAX_MEMORY_POLICY: "allkeys-lru"
+
       # Production Settings
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"

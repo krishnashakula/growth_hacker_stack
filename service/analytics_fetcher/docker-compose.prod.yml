@@ -5,8 +5,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      target: production
-    container_name: analytics-fetcher
     restart: unless-stopped
     environment:
       # Database Configuration
@@ -25,6 +23,29 @@ services:
       - FETCH_INTERVAL_SECONDS=${FETCH_INTERVAL_SECONDS:-3600}
       - ANALYTICS_FETCHER_RUN_MODE=${ANALYTICS_FETCHER_RUN_MODE:-loop}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      
+      # Security Configuration
+      - SECURITY_ENCRYPTION_KEY=${SECURITY_ENCRYPTION_KEY}
+      - SECURITY_JWT_SECRET=${SECURITY_JWT_SECRET}
+      - SECURITY_BCRYPT_ROUNDS=${SECURITY_BCRYPT_ROUNDS:-12}
+      - SECURITY_SESSION_TIMEOUT=${SECURITY_SESSION_TIMEOUT:-60}
+      - SECURITY_MAX_LOGIN_ATTEMPTS=${SECURITY_MAX_LOGIN_ATTEMPTS:-5}
+      - SECURITY_LOCKOUT_DURATION=${SECURITY_LOCKOUT_DURATION:-15}
+      - SECURITY_AUDIT_LOG_ENABLED=${SECURITY_AUDIT_LOG_ENABLED:-true}
+      - SECURITY_RATE_LIMIT_REQUESTS=${SECURITY_RATE_LIMIT_REQUESTS:-100}
+      - SECURITY_RATE_LIMIT_WINDOW=${SECURITY_RATE_LIMIT_WINDOW:-3600}
+      
+      # Redis Configuration
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - REDIS_DB=${REDIS_DB:-0}
+      
+      # Monitoring Configuration
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_RESOURCE_ATTRIBUTES=service.name=analytics_fetcher
+      - JAEGER_AGENT_HOST=jaeger
+      - JAEGER_AGENT_PORT=6831
       
       # HTTP Client Configuration
       - HTTP_TIMEOUT=${HTTP_TIMEOUT:-30}
@@ -47,6 +68,8 @@ services:
       - analytics-network
     depends_on:
       - db
+      - redis
+      - otel-collector
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
@@ -58,15 +81,38 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-          cpus: '0.5'
-        reservations:
-          memory: 256M
-          cpus: '0.25'
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: analytics-redis
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}"]
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - analytics-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
+  # Redis Exporter
+  redis-exporter:
+    image: oliver006/redis_exporter:latest
+    container_name: analytics-redis-exporter
+    command:
+      - '--redis.addr=redis://redis:6379'
+      - '--redis.password=${REDIS_PASSWORD}'
+    ports:
+      - "9121:9121"
+    networks:
+      - analytics-network
+    depends_on:
+      - redis
+
+  # PostgreSQL Database
   db:
     image: postgres:15-alpine
     container_name: analytics-db
@@ -93,53 +139,173 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # Optional: Prometheus for metrics collection
+  # PostgreSQL Exporter
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter
+    container_name: analytics-postgres-exporter
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${DB_USER:-n8n_user}:${DB_PASS}@db:5432/${DB_NAME:-n8n_db}?sslmode=disable"
+    ports:
+      - "9187:9187"
+    networks:
+      - analytics-network
+    depends_on:
+      - db
+
+  # OpenTelemetry Collector
+  otel-collector:
+    image: otel/opentelemetry-collector:latest
+    container_name: analytics-otel-collector
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "8889:8889"   # Prometheus exporter
+    networks:
+      - analytics-network
+    depends_on:
+      - jaeger
+
+  # Jaeger
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: analytics-jaeger
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686"  # UI
+      - "4317"         # OTLP gRPC
+      - "4318"         # OTLP HTTP
+      - "6831:6831/udp"  # Jaeger thrift compact
+    networks:
+      - analytics-network
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "http://localhost:16686"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Prometheus
   prometheus:
     image: prom/prometheus:latest
     container_name: analytics-prometheus
-    restart: unless-stopped
-    ports:
-      - "9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./rules:/etc/prometheus/rules:ro
       - prometheus_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
-      - '--web.console.libraries=/etc/prometheus/console_libraries'
-      - '--web.console.templates=/etc/prometheus/consoles'
-      - '--storage.tsdb.retention.time=200h'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
       - '--web.enable-lifecycle'
+    ports:
+      - "9090:9090"
     networks:
       - analytics-network
     depends_on:
-      - analytics-fetcher
+      - redis-exporter
+      - postgres-exporter
+      - node-exporter
 
-  # Optional: Grafana for visualization
+  # Alert Manager
+  alertmanager:
+    image: prom/alertmanager:latest
+    container_name: analytics-alertmanager
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+    ports:
+      - "9093:9093"
+    networks:
+      - analytics-network
+
+  # Node Exporter
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: analytics-node-exporter
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.ignored-mount-points="^/(sys|proc|dev|host|etc)($$|/)"'
+    ports:
+      - "9100:9100"
+    networks:
+      - analytics-network
+
+  # Grafana
   grafana:
     image: grafana/grafana:latest
     container_name: analytics-grafana
-    restart: unless-stopped
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel,grafana-worldmap-panel
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
     ports:
       - "3000:3000"
-    volumes:
-      - grafana_data:/var/lib/grafana
-      - ./grafana/provisioning:/etc/grafana/provisioning:ro
     networks:
       - analytics-network
     depends_on:
       - prometheus
+      - loki
+
+  # Loki (Log Aggregation)
+  loki:
+    image: grafana/loki:latest
+    container_name: analytics-loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - ./loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    networks:
+      - analytics-network
+
+  # Promtail (Log Collection)
+  promtail:
+    image: grafana/promtail:latest
+    volumes:
+      - ./promtail-config.yaml:/etc/promtail/config.yaml:ro
+      - ./logs:/logs:ro
+    command: -config.file=/etc/promtail/config.yaml
+    networks:
+      - analytics-network
+    depends_on:
+      - loki
 
 volumes:
+  redis_data:
+    driver: local
   postgres_data:
     driver: local
   prometheus_data:
     driver: local
+  alertmanager_data:
+    driver: local
   grafana_data:
+    driver: local
+  loki_data:
     driver: local
 
 networks:
   analytics-network:
-    driver: bridge 
+    driver: bridge
+    name: analytics-network
