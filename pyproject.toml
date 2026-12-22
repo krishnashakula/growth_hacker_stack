@@ -1,0 +1,20 @@
+# Tool settings for the CI "lint" and "security-scan" jobs.
+#
+# black is held to flake8's default 79 columns, so the two agree without
+# relaxing any flake8 rule.
+
+[tool.black]
+line-length = 79
+target-version = ["py311"]
+
+[tool.isort]
+profile = "black"
+line_length = 79
+
+[tool.mypy]
+# BaseSettings fields are filled from the environment, not constructor arguments
+plugins = ["pydantic.mypy"]
+
+[tool.bandit.assert_used]
+# pytest tests are made of asserts; B101 still applies everywhere else
+skips = ["*/tests/test_*.py"]
