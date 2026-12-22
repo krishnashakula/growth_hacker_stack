@@ -55,7 +55,11 @@ class DatabaseService:
             # Set up session factory
             self._session_factory = scoped_session(
                 sessionmaker(
-                    autocommit=False, autoflush=False, bind=self.engine
+                    autocommit=False,
+                    autoflush=False,
+                    # callers read the returned rows after the session closes
+                    expire_on_commit=False,
+                    bind=self.engine,
                 )
             )
 
@@ -102,7 +106,7 @@ class DatabaseService:
             return value._value()
         return value
 
-    def get_user_by_id(self, user_id: str) -> Optional[User]:
+    def get_user_by_id(self, user_id: int) -> Optional[User]:
         """Get user by ID."""
         try:
             with self.get_session() as session:
@@ -193,7 +197,7 @@ class DatabaseService:
                     ),
                 )
                 session.add(api_key)
-                session.flush()
+                session.commit()
                 return api_key
         except SQLAlchemyError as e:
             self.logger.error(f"Failed to create API key: {e}")
@@ -234,7 +238,7 @@ class DatabaseService:
                     ip_address=ip_address,
                 )
                 session.add(user_session)
-                session.flush()
+                session.commit()
                 return user_session
         except SQLAlchemyError as e:
             self.logger.error(f"Failed to create session: {e}")
@@ -308,7 +312,7 @@ class DatabaseService:
             self.logger.error(f"Failed to cleanup old sessions: {e}")
             return False
 
-    def end_session(self, session_id: str) -> bool:
+    def end_session(self, session_id: int) -> bool:
         """End a specific session."""
         try:
             with self.get_session() as session:
@@ -317,6 +321,7 @@ class DatabaseService:
                     .filter(UserSession.id == session_id)
                     .delete()
                 )
+                session.commit()
                 return result > 0
         except SQLAlchemyError as e:
             self.logger.error(f"Failed to end session: {e}")
@@ -342,7 +347,7 @@ class DatabaseService:
                 )
                 if api_key:
                     api_key.key_hash = new_hash
-                    session.flush()
+                    session.commit()
                     return api_key
                 return None
         except SQLAlchemyError as e:
@@ -351,6 +356,8 @@ class DatabaseService:
 
     def update_user(self, user_id: int, **updates) -> Optional[User]:
         """Update user information."""
+        if password := updates.pop("password", None):
+            updates["password_hash"] = User.hash_password(password)
         try:
             with self.get_session() as session:
                 user = session.query(User).filter(User.id == user_id).first()
@@ -358,7 +365,7 @@ class DatabaseService:
                     for key, value in updates.items():
                         if hasattr(user, key):
                             setattr(user, key, value)
-                    session.flush()
+                    session.commit()
                     return user
                 return None
         except SQLAlchemyError as e:

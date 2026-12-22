@@ -2,6 +2,30 @@
 
 Newest first.
 
+## 024 — Error reports included login tokens
+
+**Cause:** the error middleware attached every request header to Sentry events, including `Authorization` and `Cookie`. The existing filter covered only one part of the event and matched capitalised names, while the framework sends lower-case ones.
+
+**Fix:** `service/analytics_fetcher/analytics_fetcher/error_tracking.py` — `redact_headers`, used by the filter and by both places in `main.py`.
+
+**Verified:** `test_error_reports_do_not_contain_credentials` failed before (the token was in the report), passes after.
+
+## 023 — Sessions, API keys and profile changes were never saved
+
+**Cause:** `DatabaseService` flushed without committing, and the login token did not carry the session, so logging out always failed and could not have ended access. Rows were also unusable after a commit, which made sign-up answer 500 although the user was created; the profile endpoint's return statement was unreachable.
+
+**Fix:** `service/analytics_fetcher/analytics_fetcher/database.py` commits and keeps rows readable; `main.py` ties each token to its saved session, so logging out or disabling an account ends access at once; new passwords are hashed. Tokens issued before this change stop working: users log in again.
+
+**Verified:** `tests/test_auth_api.py` against a real Postgres 15: 6 of 7 tests failed before, 7 pass after.
+
+## 022 — Users could make themselves administrators
+
+**Cause:** the sign-up and profile-update requests accepted `is_admin` (and `is_active`).
+
+**Fix:** `service/analytics_fetcher/analytics_fetcher/models.py` — both fields removed from the public request models. Administrators are now created only in the database: `UPDATE users SET is_admin = true WHERE username = '...'`. Review existing ones with `SELECT username, created_at FROM users WHERE is_admin`.
+
+**Verified:** `test_sign_up_cannot_grant_admin` and `test_profile_update_cannot_grant_admin` failed before, pass after.
+
 ## 021 — Two security tests failed on any date after 2024-01-01
 
 **Cause:** `test_validate_api_key` and `test_validate_session` mocked a "valid" record with the hard-coded expiry `2024-01-01`, so the code correctly rejected it. The same suite also used a key that is not a Fernet key, compared a numeric log level with a string, read `DB_HOST` from the CI environment while testing defaults, and counted the built-in alerts as the test's own.

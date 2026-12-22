@@ -289,19 +289,18 @@ class LinkedInPost(Base, ModelMixin):
 
 
 # Pydantic models for API requests/responses
+# What users may set on their own account. Never add is_admin or is_active:
+# both are public endpoints.
 class UserCreate(BaseModel):
     username: str
     email: EmailStr
     password: str
-    is_admin: bool = False
 
 
 class UserUpdate(BaseModel):
     username: Optional[str] = None
     email: Optional[EmailStr] = None
     password: Optional[str] = None
-    is_active: Optional[bool] = None
-    is_admin: Optional[bool] = None
 
 
 class UserResponse(BaseModel):

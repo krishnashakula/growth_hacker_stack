@@ -1,6 +1,6 @@
 import logging
 from datetime import datetime
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal, Mapping, Optional
 
 import sentry_sdk
 from sentry_sdk.integrations.aiohttp import AioHttpIntegration
@@ -8,6 +8,16 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.redis import RedisIntegration
 from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
 from sentry_sdk.types import Event, Hint
+
+SENSITIVE_HEADERS = {"authorization", "cookie", "x-api-key"}
+
+
+def redact_headers(headers: Mapping[str, Any]) -> Dict[str, Any]:
+    """Copy headers with credentials removed."""
+    return {
+        name: "[REDACTED]" if name.lower() in SENSITIVE_HEADERS else value
+        for name, value in headers.items()
+    }
 
 
 class ErrorTracker:
@@ -48,10 +58,7 @@ class ErrorTracker:
             # Sanitize sensitive data
             headers = event.get("request", {}).get("headers")
             if isinstance(headers, dict):
-                if "Authorization" in headers:
-                    headers["Authorization"] = "[REDACTED]"
-                if "Cookie" in headers:
-                    headers["Cookie"] = "[REDACTED]"
+                headers.update(redact_headers(headers))
 
         return event
 

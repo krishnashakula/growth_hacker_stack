@@ -12,18 +12,15 @@ from fastapi.security import OAuth2PasswordBearer
 
 from .api_key import APIKeyConfig, APIKeyManager
 from .database import DatabaseService
-from .error_tracking import setup_error_tracking
+from .error_tracking import redact_headers, setup_error_tracking
 from .log_config import setup_logging
 from .models import (
     APIKeyCreate,
     APIKeyResponse,
     LoginRequest,
-    TokenResponse,
-    User,
-    UserCreate,
-    UserResponse,
-    UserUpdate,
 )
+from .models import Session as UserSession
+from .models import TokenResponse, User, UserCreate, UserResponse, UserUpdate
 from .oauth2 import OAuth2Config, OAuth2Manager
 from .security import SecurityConfig, SecurityManager
 from .security_middleware import setup_security_middleware
@@ -98,7 +95,7 @@ async def error_tracking_middleware(request: Request, call_next):
                 scope.set_tag("endpoint", request.url.path)
                 scope.set_extra("method", request.method)
                 scope.set_extra("status_code", response.status_code)
-                scope.set_extra("headers", dict(request.headers))
+                scope.set_extra("headers", redact_headers(request.headers))
                 scope.set_extra("query_params", str(request.query_params))
                 scope.set_extra(
                     "client_ip",
@@ -119,7 +116,7 @@ async def error_tracking_middleware(request: Request, call_next):
             with sentry_sdk.new_scope() as scope:
                 scope.set_tag("endpoint", request.url.path)
                 scope.set_extra("method", request.method)
-                scope.set_extra("headers", dict(request.headers))
+                scope.set_extra("headers", redact_headers(request.headers))
                 scope.set_extra("query_params", str(request.query_params))
                 scope.set_extra("path_params", str(request.path_params))
                 scope.set_extra(
@@ -207,55 +204,30 @@ app.add_middleware(
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
-async def get_current_user_model(token: str = Depends(oauth2_scheme)) -> User:
-    """Get current user model from token."""
+async def get_current_session(
+    token: str = Depends(oauth2_scheme),
+) -> UserSession:
+    """Get the saved session behind a token; ending it revokes the token."""
     payload = security_manager.verify_jwt_token(token)
-    if not payload:
-        raise HTTPException(
-            status_code=401, detail="Invalid authentication credentials"
-        )
-
-    username = payload.get("username")
-    if not username:
-        raise HTTPException(status_code=401, detail="Invalid token payload")
-
-    user = db_service.get_user_by_username(username)
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
-
-    return user
-
-
-async def get_current_session(token: str = Depends(oauth2_scheme)) -> str:
-    """Get current session ID from token."""
-    payload = security_manager.verify_jwt_token(token)
-    if not payload or "session_id" not in payload:
-        raise HTTPException(status_code=401, detail="Invalid session")
-
-    session = db_service.get_session_by_token(payload["session_id"])
+    session_id = payload.get("session_id") if payload else None
+    session = (
+        db_service.get_session_by_token(session_id) if session_id else None
+    )
     if not session:
         raise HTTPException(
             status_code=401, detail="Invalid or expired session"
         )
 
-    return str(session.id)
+    return session
 
 
-async def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
-    """Get current user from OAuth2 token."""
-    payload = security_manager.verify_jwt_token(token)
-    if not payload:
-        raise HTTPException(
-            status_code=401, detail="Invalid authentication credentials"
-        )
-
-    user_id = payload.get("user_id")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid token payload")
-
-    user = db_service.get_user_by_id(user_id)
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+async def get_current_user(
+    session: UserSession = Depends(get_current_session),
+) -> User:
+    """Get the user of the current session."""
+    user = db_service.get_user_by_id(session.user_id)
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="User not available")
     return user
 
 
@@ -307,7 +279,6 @@ async def register(user: UserCreate, background_tasks: BackgroundTasks):
         username=user.username,
         email=user.email,
         password=user.password,
-        is_admin=user.is_admin,
     )
 
     if not new_user:
@@ -380,6 +351,7 @@ async def login(form_data: LoginRequest):
             if is_admin
             else ["read:analytics"]
         ),
+        session_id=session_token,
     )
 
     return TokenResponse(
@@ -392,9 +364,9 @@ async def login(form_data: LoginRequest):
 
 
 @app.post("/auth/logout")
-async def logout(session_id: str = Depends(get_current_session)):
+async def logout(session: UserSession = Depends(get_current_session)):
     """Logout endpoint."""
-    if not db_service.end_session(session_id):
+    if not db_service.end_session(session.id):
         raise HTTPException(status_code=500, detail="Failed to end session")
     return {"message": "Successfully logged out"}
 
@@ -495,19 +467,18 @@ async def update_current_user(
     if not updated_user:
         raise HTTPException(status_code=500, detail="Failed to update user")
 
-        return UserResponse(
-            **{
-                "id": getattr(updated_user, "id"),
-                "username": getattr(updated_user, "username"),
-                "email": getattr(updated_user, "email"),
-                "is_active": bool(getattr(updated_user, "is_active")),
-                "is_admin": bool(getattr(updated_user, "is_admin")),
-                "created_at": getattr(updated_user, "created_at"),
-                "last_login": getattr(updated_user, "last_login", None),
-            }
-        )  # Health check endpoints
+    return UserResponse(
+        id=updated_user.id,
+        username=updated_user.username,
+        email=updated_user.email,
+        is_active=updated_user.is_active,
+        is_admin=updated_user.is_admin,
+        created_at=updated_user.created_at,
+        last_login=updated_user.last_login,
+    )
 
 
+# Health check endpoints
 @app.get("/health")
 async def health_check():
     """Health check endpoint."""
@@ -531,11 +502,3 @@ async def readiness_check():
     except Exception as e:
         logger.error(f"Health check failed: {e}")
         raise HTTPException(status_code=503, detail=str(e))
-
-
-# Helper functions
-def verify_user_password(_, password: str) -> bool:
-    """Verify user password against stored hash."""
-    # Implement your password verification logic here
-    # This is just a placeholder
-    return bool(password)

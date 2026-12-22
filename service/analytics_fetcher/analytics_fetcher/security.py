@@ -102,7 +102,12 @@ class SecurityManager:
             password.encode("utf-8"), hashed_password.encode("utf-8")
         )
 
-    def generate_jwt_token(self, user_id: str, permissions: List[str]) -> str:
+    def generate_jwt_token(
+        self,
+        user_id: str,
+        permissions: List[str],
+        session_id: Optional[str] = None,
+    ) -> str:
         """Generate JWT token for authentication."""
         if not self.config.jwt_secret:
             raise ValueError("JWT secret not configured")
@@ -110,6 +115,7 @@ class SecurityManager:
         payload = {
             "user_id": user_id,
             "permissions": permissions,
+            "session_id": session_id,
             "exp": datetime.utcnow()
             + timedelta(minutes=self.config.session_timeout_minutes),
             "iat": datetime.utcnow(),
