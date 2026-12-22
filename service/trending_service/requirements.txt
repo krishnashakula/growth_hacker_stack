@@ -13,7 +13,7 @@ h2>=4.1.0,<5.0.0
 # Caching
 cachetools>=5.0.0,<6.0.0
 
-# XML parsing (optional but recommended)
+# XML parsing
 lxml>=4.9.0,<6.0.0
 
 # Retry logic

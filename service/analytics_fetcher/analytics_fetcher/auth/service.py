@@ -1,19 +1,28 @@
 """Authentication and authorization service."""
+
 import logging
+from datetime import datetime, timedelta
+from typing import Optional, Tuple
+from uuid import UUID, uuid4
+
 import bcrypt
 import jwt
-from datetime import datetime, timedelta
-from typing import Optional, Tuple, Dict, Any
-from uuid import UUID
+from pydantic import SecretStr
 
-from .models import User, APIKey, Session, LoginAttempt, Permission, UserRole
-from ..settings import AnalyticsSettings
 from ..cache import CacheService
+from ..settings import AnalyticsSettings
+from .models import APIKey, LoginAttempt, Permission, User, UserRole
+
 
 class AuthenticationService:
     """Authentication and authorization service."""
 
-    def __init__(self, settings: AnalyticsSettings, cache: CacheService, logger: logging.Logger):
+    def __init__(
+        self,
+        settings: AnalyticsSettings,
+        cache: CacheService,
+        logger: logging.Logger,
+    ):
         self.settings = settings
         self.cache = cache
         self.logger = logger
@@ -24,7 +33,7 @@ class AuthenticationService:
         password: str,
         full_name: str,
         role: UserRole,
-        permissions: list[Permission]
+        permissions: list[Permission],
     ) -> User:
         """Create a new user."""
         # Check if user exists
@@ -38,40 +47,32 @@ class AuthenticationService:
         # Create user
         user = User(
             email=email,
-            hashed_password=hashed_password.decode(),
+            hashed_password=SecretStr(hashed_password.decode()),
             full_name=full_name,
             role=role,
-            permissions=permissions
+            permissions=permissions,
         )
 
         # Store in cache with expiry
         await self.cache.setex(
-            f"user:{user.id}",
-            86400 * 30,  # 30 days
-            user.model_dump_json()
+            f"user:{user.id}", 86400 * 30, user.model_dump_json()  # 30 days
         )
         await self.cache.setex(
-            f"user_email:{email}",
-            86400 * 30,  # 30 days
-            str(user.id)
+            f"user_email:{email}", 86400 * 30, str(user.id)  # 30 days
         )
 
         return user
 
     async def authenticate(
-        self,
-        email: str,
-        password: str,
-        ip_address: str,
-        user_agent: str
+        self, email: str, password: str, ip_address: str, user_agent: str
     ) -> Tuple[Optional[User], Optional[str], Optional[str]]:
-        """Authenticate user and return user, access token and refresh token."""
+        """Authenticate user and return user, access and refresh token."""
         # Record login attempt
         attempt = LoginAttempt(
             email=email,
             ip_address=ip_address,
             user_agent=user_agent,
-            successful=False
+            successful=False,
         )
 
         user = await self._get_user_by_email(email)
@@ -80,14 +81,16 @@ class AuthenticationService:
             return None, None, None
 
         # Check if account is locked
-        if user.failed_login_attempts >= self.settings.security_max_login_attempts:
+        if (
+            user.failed_login_attempts
+            >= self.settings.security_max_login_attempts
+        ):
             self.logger.warning(f"Account locked for {email}")
             return None, None, None
 
         # Verify password
         if not bcrypt.checkpw(
-            password.encode(),
-            user.hashed_password.get_secret_value().encode()
+            password.encode(), user.hashed_password.get_secret_value().encode()
         ):
             user.failed_login_attempts += 1
             await self._update_user(user)
@@ -101,7 +104,11 @@ class AuthenticationService:
 
         # Create session
         access_token = await self._create_access_token(user)
-        refresh_token = await self._create_refresh_token(user) if self.settings.enable_refresh_tokens else None
+        refresh_token = (
+            await self._create_refresh_token(user)
+            if self.settings.enable_refresh_tokens
+            else None
+        )
 
         # Update last login
         user.last_login = datetime.utcnow()
@@ -119,7 +126,7 @@ class AuthenticationService:
             payload = jwt.decode(
                 token,
                 self.settings.security_jwt_secret.get_secret_value(),
-                algorithms=["HS256"]
+                algorithms=["HS256"],
             )
             user_id = payload.get("sub")
             if not user_id:
@@ -140,8 +147,7 @@ class AuthenticationService:
             return None
 
     async def refresh_access_token(
-        self,
-        refresh_token: str
+        self, refresh_token: str
     ) -> Tuple[Optional[str], Optional[str]]:
         """Refresh access token using refresh token."""
         try:
@@ -149,7 +155,7 @@ class AuthenticationService:
             payload = jwt.decode(
                 refresh_token,
                 self.settings.security_jwt_secret.get_secret_value(),
-                algorithms=["HS256"]
+                algorithms=["HS256"],
             )
 
             user_id = payload.get("sub")
@@ -182,7 +188,7 @@ class AuthenticationService:
         user_id: UUID,
         name: str,
         permissions: list[Permission],
-        expires_in_days: int = 90
+        expires_in_days: int = 90,
     ) -> APIKey:
         """Create new API key."""
         user = await self._get_user_by_id(user_id)
@@ -200,23 +206,25 @@ class AuthenticationService:
 
         api_key = APIKey(
             user_id=user_id,
-            key_hash=key_hash.decode(),
+            key_hash=SecretStr(key_hash.decode()),
             name=name,
             permissions=permissions,
-            expires_at=datetime.utcnow() + timedelta(days=expires_in_days)
+            expires_at=datetime.utcnow() + timedelta(days=expires_in_days),
         )
 
         # Store in cache
         await self.cache.setex(
             f"api_key:{api_key.id}",
             86400 * expires_in_days,
-            api_key.model_dump_json()
+            api_key.model_dump_json(),
         )
         await self.cache.sadd(f"user_api_keys:{user_id}", str(api_key.id))
 
         return api_key
 
-    async def validate_api_key(self, key: str) -> Optional[Tuple[User, APIKey]]:
+    async def validate_api_key(
+        self, key: str
+    ) -> Optional[Tuple[User, APIKey]]:
         """Validate API key and return user and key."""
         # Search through all API keys (not efficient, but works for now)
         async for api_key_id in self.cache.scan_iter(match="api_key:*"):
@@ -227,7 +235,9 @@ class AuthenticationService:
             api_key = APIKey.model_validate_json(api_key_data)
 
             # Check if key matches
-            if bcrypt.checkpw(key.encode(), api_key.key_hash.get_secret_value().encode()):
+            if bcrypt.checkpw(
+                key.encode(), api_key.key_hash.get_secret_value().encode()
+            ):
                 # Check if expired
                 if api_key.expires_at < datetime.utcnow():
                     return None
@@ -242,7 +252,7 @@ class AuthenticationService:
                 await self.cache.setex(
                     f"api_key:{api_key.id}",
                     86400 * 90,  # 90 days
-                    api_key.model_dump_json()
+                    api_key.model_dump_json(),
                 )
 
                 return user, api_key
@@ -260,7 +270,7 @@ class AuthenticationService:
         await self.cache.setex(
             f"api_key:{api_key_id}",
             86400,  # Keep for 1 day
-            api_key.model_dump_json()
+            api_key.model_dump_json(),
         )
 
     async def _get_user_by_email(self, email: str) -> Optional[User]:
@@ -283,9 +293,7 @@ class AuthenticationService:
         """Update user in cache."""
         user.updated_at = datetime.utcnow()
         await self.cache.setex(
-            f"user:{user.id}",
-            86400 * 30,  # 30 days
-            user.model_dump_json()
+            f"user:{user.id}", 86400 * 30, user.model_dump_json()  # 30 days
         )
 
     async def _create_access_token(self, user: User) -> str:
@@ -295,12 +303,13 @@ class AuthenticationService:
             "email": user.email,
             "role": user.role,
             "permissions": [p.value for p in user.permissions],
-            "exp": datetime.utcnow() + timedelta(minutes=self.settings.security_session_timeout)
+            "exp": datetime.utcnow()
+            + timedelta(minutes=self.settings.security_session_timeout),
         }
         return jwt.encode(
             payload,
             self.settings.security_jwt_secret.get_secret_value(),
-            algorithm="HS256"
+            algorithm="HS256",
         )
 
     async def _create_refresh_token(self, user: User) -> str:
@@ -308,12 +317,13 @@ class AuthenticationService:
         payload = {
             "sub": str(user.id),
             "type": "refresh",
-            "exp": datetime.utcnow() + timedelta(days=self.settings.refresh_token_expires_days)
+            "exp": datetime.utcnow()
+            + timedelta(days=self.settings.refresh_token_expires_days),
         }
         return jwt.encode(
             payload,
             self.settings.security_jwt_secret.get_secret_value(),
-            algorithm="HS256"
+            algorithm="HS256",
         )
 
     async def _record_login_attempt(self, attempt: LoginAttempt):
@@ -321,7 +331,7 @@ class AuthenticationService:
         await self.cache.setex(
             f"login_attempt:{attempt.id}",
             86400,  # Keep for 1 day
-            attempt.model_dump_json()
+            attempt.model_dump_json(),
         )
 
     async def _is_token_blocked(self, token: str) -> bool:
@@ -331,9 +341,7 @@ class AuthenticationService:
     async def _block_token(self, token: str):
         """Block a token."""
         await self.cache.setex(
-            f"blocked_token:{token}",
-            86400,  # Keep for 1 day
-            "1"
+            f"blocked_token:{token}", 86400, "1"  # Keep for 1 day
         )
 
     async def _get_user_api_keys(self, user_id: UUID) -> list[APIKey]:

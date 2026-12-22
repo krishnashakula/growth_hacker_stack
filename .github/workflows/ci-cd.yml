@@ -83,6 +83,10 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install flake8 black isort mypy
+        # mypy checks service/ against the real packages and their stubs
+        pip install -r service/analytics_fetcher/requirements.txt
+        pip install -r service/trending_service/requirements.txt
+        pip install types-aioboto3 types-aiofiles types-cachetools types-lxml types-psutil types-python-jose types-setuptools
     
     - name: Run linters
       run: |
@@ -108,8 +112,8 @@ jobs:
     
     - name: Run security checks
       run: |
-        bandit -r service/
-        safety check
+        bandit -c pyproject.toml -r service/
+        safety check -r service/analytics_fetcher/requirements.txt -r service/trending_service/requirements.txt
 
   build-and-push:
     needs: [test, lint, security-scan]

@@ -1,18 +1,24 @@
 """Authentication and authorization models."""
+
 from datetime import datetime
-from typing import Optional, List
-from pydantic import BaseModel, EmailStr, SecretStr, validator
-from uuid import UUID, uuid4
 from enum import Enum
+from typing import List, Optional
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, EmailStr, SecretStr
+
 
 class UserRole(str, Enum):
     """User roles in the system."""
+
     ADMIN = "admin"
     ANALYST = "analyst"
     VIEWER = "viewer"
 
+
 class Permission(str, Enum):
     """Available permissions in the system."""
+
     READ_ANALYTICS = "read:analytics"
     WRITE_ANALYTICS = "write:analytics"
     MANAGE_USERS = "manage:users"
@@ -20,8 +26,10 @@ class Permission(str, Enum):
     VIEW_METRICS = "view:metrics"
     MANAGE_SYSTEM = "manage:system"
 
+
 class User(BaseModel):
     """User model."""
+
     id: UUID = uuid4()
     email: EmailStr
     hashed_password: SecretStr
@@ -34,8 +42,10 @@ class User(BaseModel):
     created_at: datetime = datetime.utcnow()
     updated_at: datetime = datetime.utcnow()
 
+
 class APIKey(BaseModel):
     """API Key model."""
+
     id: UUID = uuid4()
     user_id: UUID
     key_hash: SecretStr
@@ -46,8 +56,10 @@ class APIKey(BaseModel):
     is_active: bool = True
     created_at: datetime = datetime.utcnow()
 
+
 class Session(BaseModel):
     """User session model."""
+
     id: UUID = uuid4()
     user_id: UUID
     token_hash: SecretStr
@@ -58,8 +70,10 @@ class Session(BaseModel):
     user_agent: str
     created_at: datetime = datetime.utcnow()
 
+
 class LoginAttempt(BaseModel):
     """Login attempt record for security tracking."""
+
     id: UUID = uuid4()
     email: EmailStr
     ip_address: str
